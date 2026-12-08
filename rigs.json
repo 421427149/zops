@@ -22,7 +22,7 @@
     },
     "target": {
       "name": "3588 A",
-      "console": "1.4.4",
+      "console": "1.4.3",
       "baud": 1500000,
       "adb_serial": "a9b52a7d6c07dccf",
       "alive_check": {
@@ -34,13 +34,13 @@
       "enter_loader_cmd": "reboot loader",
       "enter_loader_note": "2026-11-13 实测: Debian 上 `command -v loader` 为空(该命令只在 FastBoot/initramfs 环境有), 故改用内核正路 `reboot loader`(rk3588s.dtsi: mode-loader=BOOT_BL_DOWNLOAD); 内核已 panic 时仍用 catch-uboot",
       "download_pid_now": "0006",
-      "download_bound_at": "2026-11-27 15:24",
+      "download_bound_at": "2026-12-08 09:47",
       "download_bound_by": "bind-dl 断电差分",
       "console_relocated_at": "2026-11-25 11:43",
-      "console_relocated_from": "1.4.3",
+      "console_relocated_from": "1.4.4",
       "download_note": "下载口暂无可靠实证(2026-11-25 两次登记均有误): 以序列号 ba27980e967d3a93 为准自动追踪; 线接上后跑 `rigctl rig-A bind-dl` 落盘口位",
-      "download_chain": "1.4.3",
-      "console_bound_at": "2026-11-27 15:25",
+      "download_chain": "1.4.4",
+      "console_bound_at": "2026-11-30 18:43",
       "console_bound_by": "标记法(adb→console)"
     },
     "_history": [
@@ -69,12 +69,20 @@
       "usb_port_channel": "USB0",
       "power": {
         "method": "h503",
-        "channel": "12V5",
+        "channel": "5V2",
         "on_value": 1,
         "off_value": 0,
         "discharge_s": 6,
         "note": "2026-11-13 固件已升级为 JSON V3.5(行协议): {\"ch\":\"5V2\",\"st\":1} 控制, {\"qr\":\"通道\"} 可查询(返回 code/mode/st/cnt/tot); 通道名 USB0/USB1/5V2/5V3/12V4/12V5/RST_USB。旧 A5 二进制协议仍保留兼容(rigctl 自动探测)。坑: 裸 ON 无边沿不生效(OFF→放电≥25s→ON); 扩展坞/板卡上的 USB 口供电走 USB0/USB1, 上电顺序先 USB 再板卡电源。 ※usb_port_channel 置 null: 该板 12V5 单路即可, 且旧 A5 整数通道在新协议下非法",
-        "discharge_note": "2026-11-16 实测: 断电 3s 后上电即可冷启动(DDR 横幅 1.5s 出现), 取 2 倍余量=6s; 旧值 20/25s 来自保守经验值, 冷启动/救砖共用本参数"
+        "discharge_note": "2026-11-16 实测: 断电 3s 后上电即可冷启动(DDR 横幅 1.5s 出现), 取 2 倍余量=6s; 旧值 20/25s 来自保守经验值, 冷启动/救砖共用本参数",
+        "channel_note": "2026-12-08 用户告知接线改为 5V2 输出(此前 12V5)。通道↔板随接线而变, 接错路的表现是\"按钮回完成但板子毫无反应\"——改线后必须同步这里",
+        "channel_history": [
+          {
+            "channel": "12V5",
+            "until": "2026-12-08",
+            "note": "此前接 12V5(2026-11-13 差分实证)"
+          }
+        ]
       },
       "firmware_note": "2026-11-13 用户告知固件已升级(用户称 V5); 协议实测为 JSON V3.5 行协议"
     },
@@ -88,7 +96,7 @@
         "note": "运行态 0006; loader=350b; 断电差分实测: 12V5 ON → 1.2 口爆 123KB 启动日志 + USB 0006"
       },
       "bound_at": "2026-11-13",
-      "bound_by": "逐路通电差分: 12V5 单独上电 → 1.2 口起量 + USB 2207:0006",
+      "bound_by": "逐路通电差分: 12V5 单独上电 → 1.2 口起量 + USB 2207:0006(通道已于 2026-12-08 改为 5V2)",
       "enter_loader_note": "2026-11-13 实测: Debian 上 `command -v loader` 为空(该命令只在 FastBoot/initramfs 环境有), 故改用内核正路 `reboot loader`(rk3588s.dtsi: mode-loader=BOOT_BL_DOWNLOAD); 内核已 panic 时仍用 catch-uboot",
       "download_chain": "1.3",
       "download_pid_now": "0006",

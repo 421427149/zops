@@ -11,14 +11,14 @@
   },
   "pci-0000:0c:00.3-usb-0:1.2:1.0-port0": {
     "name": "3588 B",
-    "note": "rig-B 受控板(单片机 12V5 供电, 端口1.2); 带 WM8988/cjc8988 声卡; 旧名 TQ3588-8988; 2026-11-21 14:01 adbq/lsusb 实测 SN=ba6abb3faca76ab6",
+    "note": "rig-B 受控板(单片机 5V2 输出供电(2026-12-08 起), 端口1.2); 带 WM8988/cjc8988 声卡; 旧名 TQ3588-8988; 2026-11-21 14:01 adbq/lsusb 实测 SN=ba6abb3faca76ab6",
     "download_chain": "1.4.4",
     "adb_serial": "45ef5567472a8f0c"
   },
-  "pci-0000:0c:00.3-usb-0:1.4.4:1.0-port0": {
+  "pci-0000:0c:00.3-usb-0:1.4.3:1.0-port0": {
     "name": "3588 A",
     "adb_serial": "a9b52a7d6c07dccf",
-    "download_chain": "1.4.3",
-    "note": "rig 控制台口; 2026-11-27 15:25 标记法实证(serial a9b52a7d6c07), 由 1.4.3 挪来"
+    "download_chain": "1.4.4",
+    "note": "rig 控制台口; 2026-11-30 18:43 标记法实证(serial a9b52a7d6c07), 由 1.4.4 挪来"
   }
 }
