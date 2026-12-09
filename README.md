@@ -313,7 +313,9 @@ python3 rigctl.py rig-B usb on|off   # 只切 USB 口通道，不碰主板电源
 烧录流程：`usb on`（等下载口枚举出序列号）→ 烧录 → `usb off`。`GET /api/rigs` 每 rig 多一个
 `usb_port: {channel, on}`；面板有「USB口供电:开/关」芯片和切换按钮（`POST
 /api/rigs/<组合名>/usb-on|usb-off`）。`flash.state=usb-off` = **序列号已登记但 USB 口供电关着**
-（不是线没插），先 `usb on`。断电（off）**不会**动 USB 口——烧录中途断电不该把下载线一起断掉。
+（不是线没插），先 `usb on`。**断电（off）也会切断 USB 口**——新接法里这根线会给板子倒灌供电，
+不切就断不干净（冷启动/断电差分都会失效）。依赖下载口的动作（`enter-loader`、`catch-uboot`、
+`bind-dl`）内部会自动打开它；`bind-dl` 结束按 `usb_port_default` 恢复默认态。
 
 ### USB 下载口绑定（bind-dl，2026-11-18）
 

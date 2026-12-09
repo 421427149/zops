@@ -64,9 +64,11 @@ MUTS = [
      '        return any(d["pid"].lower() == pid.lower() and (d["serial"] == sn or True)', "Loader判定丢掉序列号(按类型认领)"),
     # ---- USB 口供电开关 ----
     ("rigctl.py", 'h503_power(ctrl["cmd_port"], usb_ch, 0 if default_off else 1, proto)',
-     '            h503_power(ctrl["cmd_port"], usb_ch, 1 if default_off else 0, proto)',
+     '                h503_power(ctrl["cmd_port"], usb_ch, 1 if default_off else 0, proto)',
      "上电默认态反转(平时就把 USB 口打开)"),
     ("rigctl.py", 'want = 1 if value else 0', '    want = 0 if value else 1', "usb 开关 on/off 反转"),
+    ("rigctl.py", '                h503_power(ctrl["cmd_port"], usb_ch, 0, proto)',
+     '                h503_power(ctrl["cmd_port"], usb_ch, 1, proto)', "断电不切 USB 口(倒灌)"),
     # ---- 在线检测 / 标记法绑定控制台 ----
     ("rigctl.py", 'if sn in owner:', '        if sn not in owner:', "在线检测: 登记序列号匹配反转(自己的板进未登记)"),
     ("rigctl.py", '"online": hit is not None,', '            "online": hit is None,', "在线检测: 在线/离线取反"),

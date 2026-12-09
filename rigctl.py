@@ -435,6 +435,8 @@ def usb_port_state(rig):
     ch = ctrl.get("usb_port_channel")
     if not ch or not str((ctrl.get("power") or {}).get("method", "")).startswith("h503"):
         return None
+    if not ctrl.get("cmd_port") or not os.path.exists(ctrl["cmd_port"]):
+        return None            # 控制器没插: 别让面板每 5s 的轮询卡在打开不存在的串口上
     proto, _ = h503_detect(ctrl["cmd_port"])
     if proto != "json-v3.5":
         return None
@@ -477,20 +479,44 @@ def act_usb_power(rig_name, rig, value):
         raise RigError(4, f"{rig_name}: USB 口通道 {ch} 回读 st={st}, 与目标 {want} 不符")
 
 
+def _usb_vbus(rig_name, rig, on, why="", quiet=False):
+    """按需切控制器 USB 口供电(依赖下载线的动作内部用); 无此通道返回 False。
+
+    注意它与 act_power 的分工: act_power 管"主板电源 + 默认态", 本函数只是给
+    enter-loader / catch-uboot / bind-dl 这类**必须看到下载口**的流程临时打开 VBUS。
+    """
+    ctrl = rig.get("controller") or {}
+    ch = ctrl.get("usb_port_channel")
+    if not ch or not str((ctrl.get("power") or {}).get("method", "")).startswith("h503"):
+        return False
+    proto, _ = h503_detect(ctrl.get("cmd_port"))
+    if not proto:
+        return False
+    h503_power(ctrl.get("cmd_port"), ch, 1 if on else 0, proto)
+    if not quiet:
+        print(f"{rig_name}: USB 口 {ch} → {'开' if on else '关'}"
+              + (f" ({why})" if why else ""), flush=True)
+    return True
+
+
 def act_power(rig_name, rig, value, label):
     ctrl = rig.get("controller") or {}
     if str(ctrl.get("power", {}).get("method", "")).startswith("h503"):
         proto, _ = h503_detect(ctrl["cmd_port"])
         if not proto:
             raise RigError(3, "H503 命令口双协议探测均失败")
-        # 上电时把控制器 USB 口置为配置的默认态:
-        #   usb_port_default="off" → 板子只由主板电源供电(新的「Type-C 默认供电」接法);
-        #   未配置(缺省) → 沿用旧行为(置开), 兼容老接线。
-        # 注意: 断电(off)**不动** USB 口 —— 烧录过程中断电不该把下载线一起断掉。
+        # 控制器 USB 口(下载线 VBUS)与主板电源的配合:
+        #   上电 → 置为配置的默认态: usb_port_default="off" = 新接法(Type-C 默认供电,
+        #          板子平时只走主板电源); 未配置 = 旧接法(置开)。
+        #   断电 → **也切断 USB 口**: 新接法里这根线会倒灌给板子供电, 不切就断不干净
+        #          (冷启动/断电差分全失效 —— 这正是用户 2026-12-09 改接线的目的)。
         usb_ch = ctrl.get("usb_port_channel")
-        if value == ctrl["power"].get("on_value", 1) and usb_ch is not None:
-            default_off = str(ctrl.get("usb_port_default", "")).lower() == "off"
-            h503_power(ctrl["cmd_port"], usb_ch, 0 if default_off else 1, proto)
+        if usb_ch is not None:
+            if value == ctrl["power"].get("on_value", 1):
+                default_off = str(ctrl.get("usb_port_default", "")).lower() == "off"
+                h503_power(ctrl["cmd_port"], usb_ch, 0 if default_off else 1, proto)
+            else:
+                h503_power(ctrl["cmd_port"], usb_ch, 0, proto)
         msg = h503_power(ctrl["cmd_port"], ctrl["power"].get("channel"), value, proto)
         print(f"{rig_name}: {label} 完成({proto}, 通道 {ctrl['power'].get('channel')}, {msg})")
         return
@@ -610,6 +636,7 @@ def act_enter_loader(rig_name, rig):
                           "等系统起好再试, 或用 catch-uboot")
     model = send_and_read(ap, "cat /proc/device-tree/model", settle=1.0)
     print(f"{rig_name}: 板型核对: {(model or '').strip()[-80:]!r}")
+    _usb_vbus(rig_name, rig, 1, why="进 Loader 后要枚举下载口/烧录")
     cmd = (rig.get("target") or {}).get("enter_loader_cmd")
     if cmd:
         print(f"{rig_name}: 用固件自带入口 {cmd!r}(init 横幅记载)...")
@@ -820,6 +847,7 @@ def act_catch_uboot(rig_name, rig, select_usb=True):
     print(f"{rig_name}: 放电 {wait}s ...", flush=True)
     time.sleep(wait)
     act_power(rig_name, rig, p.get("on_value", 1), "开机")
+    _usb_vbus(rig_name, rig, 1, why="U-Boot 选 [3] 后要枚举 Loader")
     # 等串口实例重新打开(CH340 可能随断电掉线, 自动重连中)
     ready = False
     for _ in range(40):
@@ -948,6 +976,7 @@ def act_bind_download(rig_name, rig, rigs_path, all_rigs):
     dark = _rk_usb_by_chain()
     gone = [c for c in before if c not in dark]
     act_power(rig_name, rig, p.get("on_value", 1), "开机[差分]")
+    _usb_vbus(rig_name, rig, 1, why="等下载口重新枚举(不受默认态影响)")
     back, waited = {}, 0
     while waited < 40:                        # 等它重新枚举(0006 要等系统起来)
         time.sleep(4); waited += 4
@@ -1002,6 +1031,12 @@ def act_bind_download(rig_name, rig, rigs_path, all_rigs):
     print(f"{rig_name}: ✔ 下载口绑定并复核通过 → 物理口 {chain} "
           f"(当前 {mode}, serial={dev['serial'][:16] or '无'})，已写入 rigs/boards",
           flush=True)
+    if ctrl.get("usb_port_channel"):          # 绑定完回到日常默认态(新接法=关)
+        default_off = str(ctrl.get("usb_port_default", "")).lower() == "off"
+        _usb_vbus(rig_name, rig, 0 if default_off else 1, quiet=True)
+        print(f"{rig_name}: USB 口供电已恢复默认({'关' if default_off else '开'}); "
+              + ("烧录前先 `rigctl " + rig_name + " usb on`" if default_off else ""),
+              flush=True)
 
 
 def act_verify(rig_name, rig, rigs_path, all_rigs, only=None, recover=False):

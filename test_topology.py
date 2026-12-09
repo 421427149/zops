@@ -409,6 +409,24 @@ def t_bind_dl_fail(w):
     assert "download_chain" not in t, "失败时写入了错误绑定"
 
 
+@case("bind-dl: 差分上电后重开 USB 口(不受默认态影响), 绑定完恢复默认(关)")
+def t_bind_dl_usb(w):
+    t_initial(w)
+    w.rails["rig-B"] = {w.boards["B"]}
+    calls = []
+    R.h503_detect = lambda p: ("json-v3.5", "x")
+    R.h503_power = lambda port, ch, val, proto: (calls.append((ch, val)), "ok")[1]
+    rigs = R.load_rigs(R.RIGS_DEFAULT)
+    rigs["rig-B"]["controller"]["usb_port_channel"] = "USB0"
+    rigs["rig-B"]["controller"]["usb_port_default"] = "off"
+    R.save_rigs(R.RIGS_DEFAULT, rigs)
+    allr = R.load_rigs(R.RIGS_DEFAULT)
+    R.act_bind_download("rig-B", allr["rig-B"], R.RIGS_DEFAULT, allr)
+    assert allr["rig-B"]["target"]["download_chain"] == "1.4.4"
+    # 开(准备差分) → 上电后再开(等枚举, act_power 按默认态关了它) → 结尾恢复默认关
+    assert calls == [("USB0", 1), ("USB0", 1), ("USB0", 0)], f"USB 口时序不对: {calls}"
+
+
 @case("adbq: 线挪了且 boards.json 过期(只有 rigs.json 更新) → 仍按序列号找对自己的板")
 def t_adbq(w):
     _bind_all(w)
@@ -807,7 +825,7 @@ def test_bind_console_nonce(w):
         assert "不在线" in str(e), e
 
 
-@case("USB 口供电: 上电按默认态(off 不带开)、断电不碰它、usb on/off 独立可控且回读校验")
+@case("USB 口供电: 上电按默认态(off 不带开)、断电同时切断、usb on/off 独立可控且回读校验")
 def test_usb_port_power(w):
     rigs = R.load_rigs(R.RIGS_DEFAULT)
     rig = json.loads(json.dumps(rigs["rig-B"]))
@@ -825,7 +843,7 @@ def test_usb_port_power(w):
     assert calls == [("USB0", 0), ("5V2", 1)], f"上电顺序/取值不对: {calls}"
     calls.clear()
     real_act_power("rig-B", rig, 0, "关机")
-    assert calls == [("5V2", 0)], f"断电不该动 USB 口: {calls}"
+    assert calls == [("USB0", 0), ("5V2", 0)], f"断电必须同时切断 USB 口(否则倒灌): {calls}"
     # ② 未配置默认态 → 沿用旧行为(先开 USB 口), 老接线不回归
     ctrl.pop("usb_port_default")
     calls.clear()
