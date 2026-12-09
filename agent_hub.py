@@ -47,7 +47,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-HUB_VERSION = "3.14"
+HUB_VERSION = "3.15"
 MAX_BODY_BYTES = 1024 * 1024          # 与 agent_http.py 同限, 转发体不做放大
 PROBE_WORKERS = 16                    # 扫描区间并行探测线程数
 INSTANCE_NAME = "serial_debug"        # /api/status 名字非此者不收编(避免误收别的 HTTP 服务)
@@ -503,6 +503,13 @@ class Hub:
                     _st = None
                 self._usbport_cache[name] = (tnow, _st)
             entry["usb_port"] = {"channel": ch_usb, "on": _st}
+            # 自描述: 别的 AI 只看这一份 JSON 就知道这个 rig 能做什么、怎么调
+            acts = ["on", "off", "coldboot", "enter-loader", "catch-uboot"]
+            if ch_usb:
+                acts += ["usb-on", "usb-off"]
+            entry["actions"] = acts
+            entry["control"] = (f"POST /api/rigs/{name}/<action>; "
+                                f"命令行 python3 rigctl.py {name} <action>")
             if str(p.get("method", "")).startswith("h503"):
                 port_ok = os.path.exists(ctrl.get("cmd_port") or "")
                 if not port_ok:

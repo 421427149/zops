@@ -428,6 +428,7 @@ POST /api/tabs/0/close  {}                POST /api/tabs/0/send   {"text":"AT"} 
 
 ```
 GET  /api/rigs                            ← 各组合控制器/受控/USB 状态 + 最近动作输出
+                                            每 rig 带 actions(可执行动作清单)与 control(调用示例)
 POST /api/rigs/<组合名>/<on|off|coldboot|enter-loader|catch-uboot|usb-on|usb-off>
 GET  /api/audit?n=30                      ← AI 活动审计(最近 n 条)
 ```

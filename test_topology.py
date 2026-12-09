@@ -888,6 +888,10 @@ def test_flash_usb_off(w):
     R.save_rigs(R.RIGS_DEFAULT, rigs)
     st = {r["name"]: r for r in hub.rigs_status()}
     assert st["rig-B"]["usb_port"] == {"channel": "USB0", "on": 0}, st["rig-B"]["usb_port"]
+    # 自描述字段: 有 USB 通道才出现 usb-on/off; 控制调用方式带 rig 名
+    assert "usb-on" in st["rig-B"]["actions"] and "usb-off" in st["rig-B"]["actions"]
+    assert "usb-on" not in st["rig-A"]["actions"], st["rig-A"]["actions"]
+    assert st["rig-B"]["control"].startswith("POST /api/rigs/rig-B/"), st["rig-B"]["control"]
     assert st["rig-B"]["flash"]["state"] == "usb-off", st["rig-B"]["flash"]
     assert "usb-on" in st["rig-B"]["flash"]["how"], st["rig-B"]["flash"]["how"]
     assert st["rig-A"]["flash"]["state"] == "offline", st["rig-A"]["flash"]   # 无 USB 口通道 → 普通离线
