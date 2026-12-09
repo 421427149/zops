@@ -1026,7 +1026,7 @@ async function jpost(u,b,src){const r=await fetch(u,{method:'POST',
 function note(s){$('st').textContent=s}
 async function pollTabs(){try{const d=await jget('/api/tabs');tabs=d.tabs;renderTabs();
  if(active===null&&tabs.length)sel(tabs[0].index);
- note(tabs.length?('在线 '+tabs.length+' 板'):'无实例在线')}catch(e){note('hub 不可达: '+e.message)}}
+ note(tabs.length?('在线 '+tabs.length+' 个串口'):'无实例在线')}catch(e){note('hub 不可达: '+e.message)}}
 let _tabsSig='';
 /* 签名必须含 active: 否则 sel() 只改 active 不重建 DOM, 选中标签永远不高亮
    (2026-11-21 实测: 点 tab 后按 Enter 有反应, 但蓝色高亮停在上一个) */
