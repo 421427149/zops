@@ -18,6 +18,7 @@
     rigctl rig-A catch-uboot   # 救砖: 冷启动+连发Ctrl+C抓U-Boot菜单+选[3]进Loader
                                #   (内核已panic时唯一入口; 加 --menu 停在菜单不选)
     rigctl rig-A relocate      # 控制台口被挪走后重新定位(电力差分, 会重启板子)并回写
+    rigctl rig-B usb on|off|status   # 只切控制器 USB 口供电(烧录前开/烧完关), 不动主板电源
     rigctl rig-A bind-dl       # 绑定USB下载口(断电差分), 会开USB口通道并重启板子
     rigctl rig-A bind-console [--write]  # 不断电: 经 adb 让板子往 console 打标记, 核对/回写控制台口
     rigctl rig-A bind          # 重探测受控板: 关电盯哪个串口灭→开电盯哪个醒,
@@ -428,16 +429,68 @@ def h503_power(cmd_port, channel, state, protocol="a5-bin"):
     return f"回帧 {reply.hex()} 成功"
 
 
+def usb_port_state(rig):
+    """查询控制器 USB 口供电通道当前通断(1/0); 无此通道或协议不支持 → None。"""
+    ctrl = rig.get("controller") or {}
+    ch = ctrl.get("usb_port_channel")
+    if not ch or not str((ctrl.get("power") or {}).get("method", "")).startswith("h503"):
+        return None
+    proto, _ = h503_detect(ctrl["cmd_port"])
+    if proto != "json-v3.5":
+        return None
+    import json as _json
+    import serial
+    with _h503_lock(ctrl["cmd_port"]):
+        with serial.Serial(ctrl["cmd_port"], timeout=1.2) as s2:
+            s2.reset_input_buffer()
+            s2.write(_json.dumps({"qr": ch}).encode() + b"\n")
+            r = s2.read(200).decode("utf-8", "replace").strip()
+    try:
+        return _json.loads(r).get("st")
+    except ValueError:
+        return None
+
+
+def act_usb_power(rig_name, rig, value):
+    """只切控制器 USB 口供电(USB0/USB1), 不碰主板电源通道。烧录前开、烧完关。
+
+    为什么需要它: 有些底板 Type-C 口默认供电, 板子光断 5V 断电断不干净; 把下载/调试
+    USB 线改接在控制器 USB 口后, 这根线的 VBUS 也受控制器控制 —— 平时关掉(只用 5V 供电),
+    烧录/取 adb 时才打开。这是一条**独立于主板电源**的开关, 所以单独做成动作,
+    不塞进 on/off(否则一上电就把 USB 口带开, 又变成双路供电)。
+    """
+    ctrl = rig.get("controller") or {}
+    ch = ctrl.get("usb_port_channel")
+    if not ch:
+        raise RigError(2, f"{rig_name}: 未配置 usb_port_channel(该台架的下载线不归控制器供电)")
+    proto, _ = h503_detect(ctrl["cmd_port"])
+    if not proto:
+        raise RigError(3, "H503 命令口双协议探测均失败(控制器没插/掉线)")
+    want = 1 if value else 0
+    msg = h503_power(ctrl["cmd_port"], ch, want, proto)
+    st = usb_port_state(rig)
+    good = st is None or int(st) == want
+    print(f"{rig_name}: USB 口供电 {ch} → {'开' if want else '关'} ({msg}"
+          + (f", 回读 st={st}" if st is not None else ", 无法回读")
+          + ")" + ("" if good else " ⚠ 回读与目标不符"), flush=True)
+    if not good:
+        raise RigError(4, f"{rig_name}: USB 口通道 {ch} 回读 st={st}, 与目标 {want} 不符")
+
+
 def act_power(rig_name, rig, value, label):
     ctrl = rig.get("controller") or {}
     if str(ctrl.get("power", {}).get("method", "")).startswith("h503"):
         proto, _ = h503_detect(ctrl["cmd_port"])
         if not proto:
             raise RigError(3, "H503 命令口双协议探测均失败")
-        # 上电顺序纪律: H503 的 USB 口供电先开再开目标板通道
+        # 上电时把控制器 USB 口置为配置的默认态:
+        #   usb_port_default="off" → 板子只由主板电源供电(新的「Type-C 默认供电」接法);
+        #   未配置(缺省) → 沿用旧行为(置开), 兼容老接线。
+        # 注意: 断电(off)**不动** USB 口 —— 烧录过程中断电不该把下载线一起断掉。
         usb_ch = ctrl.get("usb_port_channel")
         if value == ctrl["power"].get("on_value", 1) and usb_ch is not None:
-            h503_power(ctrl["cmd_port"], usb_ch, ctrl["power"].get("on_value", 1), proto)
+            default_off = str(ctrl.get("usb_port_default", "")).lower() == "off"
+            h503_power(ctrl["cmd_port"], usb_ch, 0 if default_off else 1, proto)
         msg = h503_power(ctrl["cmd_port"], ctrl["power"].get("channel"), value, proto)
         print(f"{rig_name}: {label} 完成({proto}, 通道 {ctrl['power'].get('channel')}, {msg})")
         return
@@ -1455,6 +1508,17 @@ def main():
         act_catch_uboot(name, rig, select_usb="--menu" not in args)
     elif action == "bind-dl":
         act_bind_download(name, rig, rigs_path, rigs)
+    elif action == "usb":
+        arg = args[2] if len(args) > 2 else "status"
+        ch = (rig.get("controller") or {}).get("usb_port_channel")
+        if arg == "status":
+            st = usb_port_state(rig)
+            print(f"{name}: USB 口供电通道={ch} 当前="
+                  + ("开" if st == 1 else "关" if st == 0 else "未知(控制器没插/无此通道)"))
+        elif arg in ("on", "off"):
+            act_usb_power(name, rig, 1 if arg == "on" else 0)
+        else:
+            raise RigError(2, f"usb 参数应为 on/off/status, 收到 {arg!r}")
     elif action == "bind-console":
         act_bind_console(name, rig, rigs_path, rigs, write="--write" in args)
     elif action == "relocate":

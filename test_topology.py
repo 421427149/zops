@@ -807,6 +807,78 @@ def test_bind_console_nonce(w):
         assert "不在线" in str(e), e
 
 
+@case("USB 口供电: 上电按默认态(off 不带开)、断电不碰它、usb on/off 独立可控且回读校验")
+def test_usb_port_power(w):
+    rigs = R.load_rigs(R.RIGS_DEFAULT)
+    rig = json.loads(json.dumps(rigs["rig-B"]))
+    ctrl = rig["controller"]
+    calls = []
+    real_act_power = main._orig["act_power"]      # install() 把 act_power 换成了仿真桩
+    R.h503_detect = lambda p: ("json-v3.5", "x")
+    R.h503_power = lambda port, ch, val, proto: (calls.append((ch, val)), "ok")[1]
+    ctrl["power"] = {"method": "h503", "channel": "5V2", "on_value": 1, "off_value": 0,
+                     "discharge_s": 6}
+    ctrl["usb_port_channel"] = "USB0"
+    # ① 默认态 off: 上电 = 先关 USB 口再开主板电源; 断电只关主板电源(不碰 USB 口)
+    ctrl["usb_port_default"] = "off"
+    real_act_power("rig-B", rig, 1, "开机")
+    assert calls == [("USB0", 0), ("5V2", 1)], f"上电顺序/取值不对: {calls}"
+    calls.clear()
+    real_act_power("rig-B", rig, 0, "关机")
+    assert calls == [("5V2", 0)], f"断电不该动 USB 口: {calls}"
+    # ② 未配置默认态 → 沿用旧行为(先开 USB 口), 老接线不回归
+    ctrl.pop("usb_port_default")
+    calls.clear()
+    real_act_power("rig-B", rig, 1, "开机")
+    assert calls == [("USB0", 1), ("5V2", 1)], f"未配置时的旧行为变了: {calls}"
+    # ③ usb on/off 是独立开关, 且必须回读校验
+    st = {"v": 1}
+    R.usb_port_state = lambda r: st["v"]
+    calls.clear()
+    R.act_usb_power("rig-B", rig, 1)
+    assert calls == [("USB0", 1)], calls
+    st["v"] = 1                        # 命令发关, 但回读仍是开 → 必须报错
+    try:
+        R.act_usb_power("rig-B", rig, 0)
+        raise AssertionError("回读与目标不符却没报错")
+    except SystemExit as e:
+        assert "不符" in str(e), e
+    # ④ 没配 usb_port_channel(该接线不归控制器供电) → 明确报错
+    ctrl.pop("usb_port_channel")
+    try:
+        R.act_usb_power("rig-B", rig, 1)
+        raise AssertionError("未配置 usb_port_channel 却没报错")
+    except SystemExit as e:
+        assert "未配置" in str(e), e
+
+
+@case("hub: USB 口供电关着时 flash 状态是 usb-off(不是 offline 线没接), 打开后回到 offline")
+def test_flash_usb_off(w):
+    import agent_hub as H
+    import tempfile as _tf
+    _bind_all(w)
+    hub = H.Hub("127.0.0.1", 8300, 8321, 8400,
+                audit_path=os.path.join(_tf.mkdtemp(), "a.jsonl"))
+    hub._rig_mod = lambda: R
+    hub._rigs_path = lambda: R.RIGS_DEFAULT
+    hub.list_tabs = lambda: {"tabs": []}
+    R._rk_usb_by_chain = lambda: {}                     # 总线上没有板
+    R.usb_port_state = lambda r: (0 if (r.get("controller") or {}).get("usb_port_channel")
+                                  else None)
+    rigs = R.load_rigs(R.RIGS_DEFAULT)
+    rigs["rig-B"]["controller"]["usb_port_channel"] = "USB0"
+    R.save_rigs(R.RIGS_DEFAULT, rigs)
+    st = {r["name"]: r for r in hub.rigs_status()}
+    assert st["rig-B"]["usb_port"] == {"channel": "USB0", "on": 0}, st["rig-B"]["usb_port"]
+    assert st["rig-B"]["flash"]["state"] == "usb-off", st["rig-B"]["flash"]
+    assert "usb-on" in st["rig-B"]["flash"]["how"], st["rig-B"]["flash"]["how"]
+    assert st["rig-A"]["flash"]["state"] == "offline", st["rig-A"]["flash"]   # 无 USB 口通道 → 普通离线
+    hub._usbport_cache.clear()
+    R.usb_port_state = lambda r: 1                      # USB 口打开后仍没枚举 → offline
+    st = {r["name"]: r for r in hub.rigs_status()}
+    assert st["rig-B"]["flash"]["state"] == "offline", st["rig-B"]["flash"]
+
+
 # ----------------------------------------------------------------- main
 
 def run_one(name):

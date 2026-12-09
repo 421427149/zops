@@ -47,7 +47,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-HUB_VERSION = "3.13"
+HUB_VERSION = "3.14"
 MAX_BODY_BYTES = 1024 * 1024          # 与 agent_http.py 同限, 转发体不做放大
 PROBE_WORKERS = 16                    # 扫描区间并行探测线程数
 INSTANCE_NAME = "serial_debug"        # /api/status 名字非此者不收编(避免误收别的 HTTP 服务)
@@ -146,6 +146,7 @@ class Hub:
         self._rig_out = {}                # 组合名 -> 最近一次网页动作输出
         self._rig_lock = threading.Lock() # 电源动作串行化
         self._usb_cache = {}              # 组合名 -> (monotonic, usb模式) 10s 缓存
+        self._usbport_cache = {}          # 组合名 -> (monotonic, USB口供电 st) 5s 缓存
         self._h503_cache = {}             # 组合名 -> (monotonic, proto, msg) 30s 缓存
         self._boards_cache = (None, {})   # (mtime, 映射表), mtime 变了才重读(免重启)
         self._rigs_cache = (None, {})     # (mtime, rigs.json), bind 回填后免重启即生效
@@ -489,6 +490,19 @@ class Hub:
             p = ctrl.get("power") or {}
             entry = {"name": name, "power": {"method": p.get("method"),
                                              "channel": p.get("channel")}}
+            # 控制器 USB 口供电(独立于主板电源): 有些底板 Type-C 默认供电, 板子平时走 5V、
+            # 这根线的 VBUS 关掉; 烧录/用 adb 前才打开。状态直读总线, 5s 缓存。
+            ch_usb = ctrl.get("usb_port_channel")
+            _c = self._usbport_cache.get(name)
+            if _c and tnow - _c[0] < 5:
+                _st = _c[1]
+            else:
+                try:
+                    _st = R.usb_port_state(rig)
+                except Exception:
+                    _st = None
+                self._usbport_cache[name] = (tnow, _st)
+            entry["usb_port"] = {"channel": ch_usb, "on": _st}
             if str(p.get("method", "")).startswith("h503"):
                 port_ok = os.path.exists(ctrl.get("cmd_port") or "")
                 if not port_ok:
@@ -533,6 +547,8 @@ class Hub:
             mode = entry["target"].get("usb")
             if sn and mode and not str(mode).startswith(("?", "✘")):
                 state = "ready" if "350b" in str(mode) or "320b" in str(mode) else "system"
+            elif sn and entry["usb_port"].get("on") == 0:
+                state = "usb-off"              # 下载线没枚举是因为 USB 口供电关着(不是线没插)
             elif sn:
                 state = "offline"
             else:
@@ -543,8 +559,10 @@ class Hub:
                 "serial": sn or None,          # 烧录工具按它寻址: upgrade_tool / rkdeveloptool 的设备选择
                 "download_chain": dl,
                 "board": tgt_all.get("name"),
-                "how": ("lsusb 找 serial 匹配的 2207:350b 即为烧录目标; "
-                        "用 upgrade_tool 前先核对该设备 serial"),
+                "how": ("lsusb 找 serial 匹配的 2207:350b 即为烧录目标; 用 upgrade_tool 前先核对该设备 serial"
+                        + ("; 该台架下载线由控制器 USB 口供电且平时关着 → 先 "
+                           "POST /api/rigs/<台架>/usb-on(或 rigctl <台架> usb on), 枚举后再烧, 完事 usb-off"
+                           if state == "usb-off" else "")),
             }
             entry["last"] = self._rig_out.get(name)
             out.append(entry)
@@ -647,7 +665,8 @@ class Hub:
         rigs = R.load_rigs(self._rigs_path())
         if name not in rigs:
             raise AgentApiError(404, f"无组合 {name!r}(现有: {', '.join(rigs)})")
-        if action not in ("on", "off", "coldboot", "enter-loader", "catch-uboot"):
+        if action not in ("on", "off", "coldboot", "enter-loader", "catch-uboot",
+                          "usb-on", "usb-off"):
             raise AgentApiError(400, f"未知动作 {action!r}")
 
         def _audit_rig(tag, detail=""):
@@ -676,9 +695,10 @@ class Hub:
             # 子进程执行 rigctl: 彻底隔离输出——redirect_stdout 是进程全局,
             # 会把别的线程(如 hub 自己的实例集合日志)的 print 一起抓进来(已实测踩到)。
             # -u: 子进程 stdout 走管道时默认块缓冲, 不加它"实时进度"会变一次性输出
+            rig_args = {"usb-on": ["usb", "on"], "usb-off": ["usb", "off"]}.get(action, [action])
             cmd = [sys.executable, "-u",
                    os.path.join(os.path.dirname(os.path.abspath(__file__)), "rigctl.py"),
-                   name, action]
+                   name, *rig_args]
             lines = []
             # 执行前先确认 rigctl.py 能编译: 曾经编辑到一半时按钮被点, 子进程直接
             # SyntaxError 崩掉, 用户只看到"按钮没反应"。给个明确提示。
@@ -1281,6 +1301,16 @@ async function pollRigs(){try{const d=await jget('/api/rigs');
   const pw=document.createElement('span');pw.className='chip warn';
   pw.textContent='电源:'+(r.power.method||'?')+(r.power.channel?('→'+r.power.channel):'(未绑定)');
   row.appendChild(pw);
+  const up=r.usb_port||{};
+  if(up.channel){const su=document.createElement('span');
+   su.className='chip '+(up.on===1?'ok':up.on===0?'warn':'bad');
+   su.textContent='USB口供电:'+(up.on===1?'开':up.on===0?'关':'未知')+'('+up.channel+')';
+   su.title='平时关(板子走主板电源), 烧录/用 adb 前打开';row.appendChild(su);
+   const tb=document.createElement('button');tb.className='rbtn';
+   tb.textContent=up.on===1?'关USB口':'开USB口';
+   tb.onclick=async()=>{try{await jpost('/api/rigs/'+r.name+'/'+(up.on===1?'usb-off':'usb-on'),{});
+    note(r.name+' USB 口供电切换已下发')}catch(e){note('失败: '+e.message)}};
+   row.appendChild(tb)}
   const acts=document.createElement('span');
   const actDefs=[['on','开机',null],['off','关机',r.name+': 真断电, 确认?'],
    ['coldboot','冷启动',r.name+': 冷启动=真断电→放电→上电, 确认?']];

@@ -279,6 +279,7 @@ python3 rigctl.py rig-A bind              # 受控槽位重探测(关电盯谁�
 python3 rigctl.py rig-A bind-dl           # 绑定USB下载口(断电差分+二次复核), 会重启板子
 python3 rigctl.py online [--json|--context]    # 在线检测(只读): 现在哪些板在线、各是哪个台架的板
 python3 rigctl.py rig-A bind-console [--write]  # 不断电: 经 adb 让板子往 console 打标记, 核对/回写控制台口
+python3 rigctl.py rig-A usb on|off|status      # 控制器 USB 口供电开关(独立于主板电源; 平时关, 烧录前开)
 python3 rigctl.py rig-A verify            # 逐动作真跑+硬证据判定(off/on回读通道, coldboot看串口
                                           #   新增字节, loader类看lsusb 350b), 结果写 rigs.json
                                           #   的 verified, 网页按钮据此显示 ✓/✗/⚠
@@ -291,7 +292,28 @@ python3 rigctl.py --selftest
 | 方案 | 通道 | 要点 |
 |---|---|---|
 | **治具 GPIO**（如 T536） | 治具调试串口 shell → 写 `/sys/class/gpio` | 必须用 **sysfs**（`gpioset` exit 模式设完即复位）；4 路同值；GPIO 释放态（治具重启）= 断电 |
-| **H503 电源板** | USB CDC 命令口 | **双协议自适应**：现固件 A5 二进制 4 字节帧（回帧校验）、新固件 JSON 行协议（`{"ch":"5V2","st":1}`、`{"qr":...}` 查询）；通道名 `USB`/`5V2`/`5V3`/`12V4`/`12V5`；**裸 ON 无边沿不生效**（必须 OFF → 放电 ≥25s → ON）；板载 USB 口供电要先开 |
+| **H503 电源板** | USB CDC 命令口 | **双协议自适应**：现固件 A5 二进制 4 字节帧（回帧校验）、新固件 JSON 行协议（`{"ch":"5V2","st":1}`、`{"qr":...}` 查询）；通道名 `USB`/`5V2`/`5V3`/`12V4`/`12V5`；**裸 ON 无边沿不生效**（必须 OFF → 放电 ≥25s → ON）；控制器 USB 口通道可单独开关，见下节 |
+
+### USB 口供电开关（Type-C 默认供电的底板，2026-12-09）
+
+有些底板 Type-C 口默认就给板子供电，主板电源断了板子其实还活着 → 冷启动不可靠。接法改成：
+下载线插在 **H503 控制器的 USB 口通道**上（rig-B 现为 `USB0`），由该通道控制这根线的 VBUS；
+板子平时走主板电源（rig-B = `5V2`），USB 口通道**关着**。
+
+`rigs.json` 的 `controller` 里两个字段：
+
+- `usb_port_channel`：如 `"USB0"`；缺省 = 该台架的下载线不归控制器供电（旧接法）。
+- `usb_port_default`：`"off"` = 上电时把 USB 口置关（新接法）；未配置 = 沿用旧行为（置开）。
+
+```bash
+python3 rigctl.py rig-B usb status   # 读通道回读 st（控制器没插时报"未知"）
+python3 rigctl.py rig-B usb on|off   # 只切 USB 口通道，不碰主板电源；回读不符报错
+```
+
+烧录流程：`usb on`（等下载口枚举出序列号）→ 烧录 → `usb off`。`GET /api/rigs` 每 rig 多一个
+`usb_port: {channel, on}`；面板有「USB口供电:开/关」芯片和切换按钮（`POST
+/api/rigs/<组合名>/usb-on|usb-off`）。`flash.state=usb-off` = **序列号已登记但 USB 口供电关着**
+（不是线没插），先 `usb on`。断电（off）**不会**动 USB 口——烧录中途断电不该把下载线一起断掉。
 
 ### USB 下载口绑定（bind-dl，2026-11-18）
 
@@ -404,7 +426,7 @@ POST /api/tabs/0/close  {}                POST /api/tabs/0/send   {"text":"AT"} 
 
 ```
 GET  /api/rigs                            ← 各组合控制器/受控/USB 状态 + 最近动作输出
-POST /api/rigs/<组合名>/<on|off|coldboot|enter-loader|catch-uboot>
+POST /api/rigs/<组合名>/<on|off|coldboot|enter-loader|catch-uboot|usb-on|usb-off>
 GET  /api/audit?n=30                      ← AI 活动审计(最近 n 条)
 ```
 
