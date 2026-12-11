@@ -503,6 +503,29 @@ def t_adopt_multi(w):
     assert "board_history" not in R.load_rigs(R.RIGS_DEFAULT)["rig-B"]
 
 
+@case("adopt: 找不到新板失败时也必须把 USB 口恢复默认(不能留在开)")
+def t_adopt_fail_usb(w):
+    t_initial(w)
+    rigs = R.load_rigs(R.RIGS_DEFAULT)
+    rigs["rig-B"]["controller"]["usb_port_channel"] = "USB0"
+    rigs["rig-B"]["controller"]["usb_port_default"] = "off"
+    rigs["rig-B"]["target"].update({"name": "TQ3562", "adb_serial": "b24e2917bed1e126",
+                                    "download_chain": "1.1.2"})
+    # 总线上没有任何 1.1.x 的板(登记的 3562 也没插) → 走"没发现新板"失败路径
+    R.save_rigs(R.RIGS_DEFAULT, rigs)
+    calls = []
+    R._h503_state = lambda rig, ch: 1
+    R.h503_detect = lambda p: ("json-v3.5", "x")
+    R.h503_power = lambda port, ch, val, proto: (calls.append((ch, val)), "ok")[1]
+    try:
+        allr = R.load_rigs(R.RIGS_DEFAULT)
+        R.act_adopt("rig-B", allr["rig-B"], R.RIGS_DEFAULT, allr)
+        raise AssertionError("没有新板却没报错")
+    except SystemExit as e:
+        assert "没发现新板" in str(e), e
+    assert calls == [("USB0", 1), ("USB0", 0)], f"失败后 USB 口没恢复默认: {calls}"
+
+
 @case("adbq: 线挪了且 boards.json 过期(只有 rigs.json 更新) → 仍按序列号找对自己的板")
 def t_adbq(w):
     _bind_all(w)

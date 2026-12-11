@@ -71,7 +71,7 @@ MUTS = [
      '                h503_power(ctrl["cmd_port"], usb_ch, 1, proto)', "断电不切 USB 口(倒灌)"),
     ("rigctl.py", 'if d.get("serial") and d["serial"] not in known',
      '                if d.get("serial") and (True or d["serial"] not in known)', "adopt 不过滤已登记板"),
-    ("rigctl.py", '    if len(cand) > 1:', '    if False and len(cand) > 1:', "adopt 多候选不拒绝"),
+    ("rigctl.py", '    if len(cand) > 1:', '        if False and len(cand) > 1:', "adopt 多候选不拒绝"),
     ("rigctl.py", 'e["times"] = int(e.get("times", 1)) + 1',
      '            e["times"] = int(e.get("times", 1))', "接板次数不累加"),
     # ---- 在线检测 / 标记法绑定控制台 ----

@@ -47,7 +47,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-HUB_VERSION = "3.16"
+HUB_VERSION = "3.17"
 MAX_BODY_BYTES = 1024 * 1024          # 与 agent_http.py 同限, 转发体不做放大
 PROBE_WORKERS = 16                    # 扫描区间并行探测线程数
 INSTANCE_NAME = "serial_debug"        # /api/status 名字非此者不收编(避免误收别的 HTTP 服务)
@@ -145,6 +145,8 @@ class Hub:
         self._rigctl = None               # 延迟 import 的 rigctl 模块
         self._rig_out = {}                # 组合名 -> 最近一次网页动作输出
         self._rig_lock = threading.Lock() # 电源动作串行化
+        self._rig_busy = set()            # 正在执行动作的 rig(防连点排队: 每次 40s 像"没反应")
+        self._rig_busy_lock = threading.Lock()
         self._usb_cache = {}              # 组合名 -> (monotonic, usb模式) 10s 缓存
         self._usbport_cache = {}          # 组合名 -> (monotonic, USB口供电 st) 5s 缓存
         self._h503_cache = {}             # 组合名 -> (monotonic, proto, msg) 30s 缓存
@@ -511,6 +513,7 @@ class Hub:
                 acts += ["usb-on", "usb-off"]
             entry["actions"] = acts
             entry["history"] = rig.get("board_history") or []
+            entry["busy"] = name in self._rig_busy
             entry["control"] = (f"POST /api/rigs/{name}/<action>; "
                                 f"命令行 python3 rigctl.py {name} <action>")
             if str(p.get("method", "")).startswith("h503"):
@@ -699,53 +702,60 @@ class Hub:
             except Exception as e:
                 print(f"[hub] 电源动作审计失败: {e}", flush=True)   # 不再静默吞
 
+        with self._rig_busy_lock:
+            if name in self._rig_busy:
+                raise AgentApiError(409, f"{name} 上一个动作还在执行, 本次未下发"
+                                         f"(等状态条末行出结果再点)")
+            self._rig_busy.add(name)
         _audit_rig("accepted")
 
         def worker():
-            # 子进程执行 rigctl: 彻底隔离输出——redirect_stdout 是进程全局,
-            # 会把别的线程(如 hub 自己的实例集合日志)的 print 一起抓进来(已实测踩到)。
-            # -u: 子进程 stdout 走管道时默认块缓冲, 不加它"实时进度"会变一次性输出
-            rig_args = {"usb-on": ["usb", "on"], "usb-off": ["usb", "off"]}.get(action, [action])
-            cmd = [sys.executable, "-u",
-                   os.path.join(os.path.dirname(os.path.abspath(__file__)), "rigctl.py"),
-                   name, *rig_args]
-            lines = []
-            # 执行前先确认 rigctl.py 能编译: 曾经编辑到一半时按钮被点, 子进程直接
-            # SyntaxError 崩掉, 用户只看到"按钮没反应"。给个明确提示。
-            rigctl_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rigctl.py")
             try:
-                import py_compile as _pc
-                _pc.compile(rigctl_py, doraise=True, cfile="/tmp/_zops_rigctl.pyc")
-            except Exception as e:
-                self._rig_out[name] = (time.strftime("%H:%M:%S ")
-                                       + f"[{action}] ✘ rigctl.py 当前无法编译({e}); "
-                                         f"先跑 python3 check_code.py 修复")
-                return
-            try:
-                with self._rig_lock:
-                    # 逐行读子进程输出并实时更新状态条: 冷启动有 25s 放电静默期,
-                    # 攒到最后才更新会让人以为"只关了没开"(实测反馈)。
-                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                            stderr=subprocess.STDOUT, text=True, bufsize=1)
-                    for line in proc.stdout or ():
-                        line = line.rstrip("\n")
-                        if not line:
-                            continue
-                        lines.append(line)
-                        self._rig_out[name] = (time.strftime("%H:%M:%S ")
-                                               + f"[{action}] " + " ⟶ ".join(lines[-3:]))
-                    proc.wait(timeout=180)
-                    if proc.returncode not in (0, None):
-                        lines.append(f"[退出码 {proc.returncode}]")
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                lines.append(f"[超时] {action} 超过 180s")
-            except Exception as e:
-                lines.append(f"[异常] {e}")
-            tail = " ⟶ ".join(lines[-3:]) if lines else "(无输出)"
-            self._rig_out[name] = time.strftime("%H:%M:%S ") + f"[{action}] " + tail
-            _audit_rig("done", tail)
-
+                # 子进程执行 rigctl: 彻底隔离输出——redirect_stdout 是进程全局,
+                # 会把别的线程(如 hub 自己的实例集合日志)的 print 一起抓进来(已实测踩到)。
+                # -u: 子进程 stdout 走管道时默认块缓冲, 不加它"实时进度"会变一次性输出
+                rig_args = {"usb-on": ["usb", "on"], "usb-off": ["usb", "off"]}.get(action, [action])
+                cmd = [sys.executable, "-u",
+                       os.path.join(os.path.dirname(os.path.abspath(__file__)), "rigctl.py"),
+                       name, *rig_args]
+                lines = []
+                # 执行前先确认 rigctl.py 能编译: 曾经编辑到一半时按钮被点, 子进程直接
+                # SyntaxError 崩掉, 用户只看到"按钮没反应"。给个明确提示。
+                rigctl_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rigctl.py")
+                try:
+                    import py_compile as _pc
+                    _pc.compile(rigctl_py, doraise=True, cfile="/tmp/_zops_rigctl.pyc")
+                except Exception as e:
+                    self._rig_out[name] = (time.strftime("%H:%M:%S ")
+                                           + f"[{action}] ✘ rigctl.py 当前无法编译({e}); "
+                                             f"先跑 python3 check_code.py 修复")
+                    return
+                try:
+                    with self._rig_lock:
+                        # 逐行读子进程输出并实时更新状态条: 冷启动有 25s 放电静默期,
+                        # 攒到最后才更新会让人以为"只关了没开"(实测反馈)。
+                        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                                stderr=subprocess.STDOUT, text=True, bufsize=1)
+                        for line in proc.stdout or ():
+                            line = line.rstrip("\n")
+                            if not line:
+                                continue
+                            lines.append(line)
+                            self._rig_out[name] = (time.strftime("%H:%M:%S ")
+                                                   + f"[{action}] " + " ⟶ ".join(lines[-3:]))
+                        proc.wait(timeout=180)
+                        if proc.returncode not in (0, None):
+                            lines.append(f"[退出码 {proc.returncode}]")
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    lines.append(f"[超时] {action} 超过 180s")
+                except Exception as e:
+                    lines.append(f"[异常] {e}")
+                tail = " ⟶ ".join(lines[-3:]) if lines else "(无输出)"
+                self._rig_out[name] = time.strftime("%H:%M:%S ") + f"[{action}] " + tail
+                _audit_rig("done", tail)
+            finally:
+                self._rig_busy.discard(name)
         threading.Thread(target=worker, daemon=True).start()
         return {"started": True, "rig": name, "action": action}
 
@@ -1326,6 +1336,8 @@ async function pollRigs(){try{const d=await jget('/api/rigs');
    hs.textContent='接过的板:'+hist.slice(0,3).map(h=>h.name||'?').join(', ')+(hist.length>3?'…':'');
    hs.title=hist.map(h=>(h.name||'?')+' '+String(h.adb_serial||'').slice(0,12)+' '+h.last_seen+' ×'+(h.times||1)).join('\n');
    row.appendChild(hs)}
+  if(r.busy){const bz=document.createElement('span');bz.className='chip warn';
+   bz.textContent='动作执行中…';row.appendChild(bz)}
   const acts=document.createElement('span');
   const actDefs=[['on','开机',null],['off','关机',r.name+': 真断电, 确认?'],
    ['coldboot','冷启动',r.name+': 冷启动=真断电→放电→上电, 确认?']];
@@ -1337,7 +1349,7 @@ async function pollRigs(){try{const d=await jget('/api/rigs');
    const v=ver[a];
    const mark=v?(v.ok?' ✓':' ✗'):' ⚠';
    const b=document.createElement('button');b.className='rbtn';
-   b.textContent=lbl+mark;
+   b.textContent=lbl+mark;if(r.busy)b.disabled=true;
    b.title=v?(v.at+' 验证: '+(v.evidence||'')+(v.ok?'':' (未通过)'))
              :'未验证 —— 跑 rigctl '+r.name+' verify 后此处会标 ✓';
    if(v&&!v.ok)b.style.borderColor='#c93c37';
@@ -1348,7 +1360,7 @@ async function pollRigs(){try{const d=await jget('/api/rigs');
     catch(e){note('失败: '+e.message)}};
    acts.appendChild(b)}
   if(String(r.power.method||'').startsWith('h503')){const ab=document.createElement('button');
-   ab.className='rbtn';ab.textContent='适配新板';
+   ab.className='rbtn';ab.textContent=r.busy?'适配中…':'适配新板';ab.disabled=!!r.busy;
    ab.title='换板后点: 找控制器下新出现的板, 读设备树拿板名, 重绑序列号/下载口并认控制台(不主动断电, 必要时上电)';
    ab.onclick=async()=>{if(!confirm(r.name+': 识别当前接在控制器上的新板并改登记(必要时上电, 不主动断电), 继续?'))return;
     try{await jpost('/api/rigs/'+r.name+'/adopt',{});note(r.name+' 适配已下发(约10~60s, 结果见状态条末行)')}catch(e){note('失败: '+e.message)}};
