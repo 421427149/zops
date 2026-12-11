@@ -1489,6 +1489,9 @@ def act_adopt(rig_name, rig, rigs_path, all_rigs):
         if st == 0:
             print(f"{rig_name}: {p.get('channel')} 断电中 → 上电等板子枚举...", flush=True)
             act_power(rig_name, rig, p.get("on_value", 1), "上电[适配]")
+    usb_ch = ctrl.get("usb_port_channel")
+    if h503 and usb_ch:            # 有的板不给 VBUS 就不枚举; 适配期间先打开
+        _usb_vbus(rig_name, rig, 1, why="适配期间让下载口枚举")
     known = {(r.get("target") or {}).get("adb_serial") for r in all_rigs.values()}
     known.discard(None)
     dl = tgt.get("download_chain") or ""
@@ -1552,6 +1555,11 @@ def act_adopt(rig_name, rig, rigs_path, all_rigs):
         act_bind_console(rig_name, rig, rigs_path, all_rigs, write=True)
     except RigError as e:
         print(f"{rig_name}: [warn] 控制台未确认: {e}(板名/序列号已写入)", flush=True)
+    if h503 and usb_ch:            # 认出后回到日常默认态(新接法=关), 烧录前再 usb on
+        default_off = str(ctrl.get("usb_port_default", "")).lower() == "off"
+        _usb_vbus(rig_name, rig, 0 if default_off else 1, quiet=True)
+        print(f"{rig_name}: USB 口供电已恢复默认({'关' if default_off else '开'})"
+              + ("; 烧录前先 `rigctl " + rig_name + " usb on`" if default_off else ""), flush=True)
     return sn
 
 
