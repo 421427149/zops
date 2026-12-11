@@ -996,12 +996,16 @@ def act_bind_download(rig_name, rig, rigs_path, all_rigs):
     chain = dl[0]
     dev = back[chain]
     tgt = rig["target"]
+    old_sn = tgt.get("adb_serial")          # 记历史时用来判断这块板是不是"新换的"
     tgt["download_chain"] = chain
     tgt["download_pid_now"] = dev["pid"]
     if dev["serial"]:
         tgt["adb_serial"] = dev["serial"]
     tgt["download_bound_at"] = time.strftime("%Y-%m-%d %H:%M")
     tgt["download_bound_by"] = "bind-dl 断电差分"
+    if dev["serial"]:
+        record_board(rig, tgt.get("name") if old_sn == dev["serial"] else f"未识别-{dev['serial'][:6]}",
+                     dev["serial"], None, chain)
     save_rigs(rigs_path, all_rigs)
     try:
         bp = BOARDS_DEFAULT
@@ -1415,6 +1419,155 @@ def act_bind_console(rig_name, rig, rigs_path=None, all_rigs=None, write=False):
     return chain, tab
 
 
+def _adb_model(serial):
+    """经 adb 读板型(设备树 model); 读不到返回 ''。"""
+    try:
+        r = subprocess.run(["adb", "-s", serial, "shell", "cat /proc/device-tree/model"],
+                           capture_output=True, text=True, timeout=15)
+        if r.returncode == 0:
+            return (r.stdout or "").replace("\x00", "").strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ""
+
+
+def _board_name_from_model(model, serial):
+    """从设备树 model 取板名: 'EmbedSky TQ3576 Board' → TQ3576。"""
+    m = re.search(r"\b(TQ\d{3,4})\b", model or "")
+    if m:
+        return m.group(1)
+    s = re.sub(r"\s+Board\s*$", "", (model or "").strip(), flags=re.I)
+    return s or f"未识别-{serial[:6]}"
+
+
+def record_board(rig, name, serial, model=None, chain=None):
+    """把接过的板记进 rigs.json 的 board_history(同序列号只累加 last_seen/times)。"""
+    hist = rig.setdefault("board_history", [])
+    now = time.strftime("%Y-%m-%d %H:%M")
+    for e in hist:
+        if e.get("adb_serial") == serial:
+            e["name"] = name or e.get("name")
+            if model:
+                e["model"] = model
+            if chain:
+                e["download_chain"] = chain
+            e["last_seen"] = now
+            e["times"] = int(e.get("times", 1)) + 1
+            return e
+    e = {"name": name, "adb_serial": serial, "model": model or "",
+         "download_chain": chain, "first_seen": now, "last_seen": now, "times": 1}
+    hist.append(e)
+    hist.sort(key=lambda x: x.get("last_seen") or "", reverse=True)
+    del hist[20:]                      # 只留最近 20 块, 免得文件无限长
+    return e
+
+
+def history_name(rig, serial):
+    """按序列号查接板历史里的名字(换回旧板时即使 adb 不可用也能认出来)。"""
+    for e in rig.get("board_history") or []:
+        if e.get("adb_serial") == serial:
+            return e.get("name")
+    return None
+
+
+def act_adopt(rig_name, rig, rigs_path, all_rigs):
+    """换板后一条命令重认本台架的板(不主动断电)。
+
+    找 H503 同一 HUB 分支上**唯一一块未登记**的 2207 → 等 adb 就绪读设备树 model 得板名
+    → 写 name/adb_serial/download_chain → 标记法认控制台 → 记进 board_history。
+    板子没进系统(adb 不通)时, 若历史里有这个序列号就按历史名字认; 都没有则不改登记。
+    """
+    ctrl = rig.get("controller") or {}
+    p = ctrl.get("power") or {}
+    tgt = rig.setdefault("target", {})
+    h503 = str(p.get("method", "")).startswith("h503")
+    if h503 and p.get("channel"):
+        st = _h503_state(rig, p.get("channel"))
+        if st is None:
+            raise RigError(3, f"{rig_name}: 电源通道 {p.get('channel')} 无法回读"
+                              f"(H503 命令口不通/协议不支持)")
+        if st == 0:
+            print(f"{rig_name}: {p.get('channel')} 断电中 → 上电等板子枚举...", flush=True)
+            act_power(rig_name, rig, p.get("on_value", 1), "上电[适配]")
+    known = {(r.get("target") or {}).get("adb_serial") for r in all_rigs.values()}
+    known.discard(None)
+    dl = tgt.get("download_chain") or ""
+    prefix = dl.rsplit(".", 1)[0] + "." if "." in dl else ""   # 1.1.2 → 1.1.
+    cand, waited = [], 0
+    while waited < 40:
+        cand = [(ch, d) for ch, d in _rk_usb_by_chain().items()
+                if d.get("serial") and d["serial"] not in known
+                and (not prefix or ch.startswith(prefix))]
+        if cand:
+            break
+        time.sleep(2)
+        waited += 2
+    if not cand:
+        reg = tgt.get("adb_serial")
+        if reg and any(d.get("serial") == reg for d in _rk_usb_by_chain().values()):
+            print(f"{rig_name}: 登记的板 {reg[:12]} 仍在总线上, 没换板 → 只核对控制台", flush=True)
+            act_bind_console(rig_name, rig, rigs_path, all_rigs, write=True)
+            return reg
+        raise RigError(4, f"{rig_name}: 40s 内没发现新板(未登记的 2207)。检查: 5V2 是否给板子供电、"
+                          f"下载线是否在 H503 USB 口、板子是否启动")
+    if len(cand) > 1:
+        raise RigError(4, f"{rig_name}: 发现 {len(cand)} 块未登记板 "
+                          f"{[(c, d['serial'][:12]) for c, d in cand]}, 无法确定归属, 拒绝自动绑定;"
+                          f" 人工确认后跑 bind-dl")
+    chain, dev = cand[0]
+    sn = dev["serial"]
+    model, waited = "", 0
+    while waited < 30:
+        if re.search(rf"^{re.escape(sn)}\s+device\b", _adb_devices_l(), re.M):
+            model = _adb_model(sn)
+            if model:
+                break
+        time.sleep(2)
+        waited += 2
+    old_name = history_name(rig, sn)
+    if model:
+        name = _board_name_from_model(model, sn)
+    elif old_name:
+        name = old_name
+        print(f"{rig_name}: adb 读不到板型(未进系统/未授权), 按历史记录认作 {name}", flush=True)
+    else:
+        raise RigError(4, f"{rig_name}: 找到 {sn[:12]} @口{chain}, 但 adb 读不到设备树板型, 历史里"
+                          f"也没这块板。未改登记; 等系统起来再跑 adopt, 或 bind-dl 先绑序列号")
+    old_sn = tgt.get("adb_serial")
+    tgt["name"] = name
+    tgt["adb_serial"] = sn
+    tgt["download_chain"] = chain
+    tgt["download_pid_now"] = dev["pid"]
+    tgt["download_bound_at"] = time.strftime("%Y-%m-%d %H:%M")
+    tgt["download_bound_by"] = (f"adopt: 设备树 model={model!r} + USB serial/口 {chain}"
+                                if model else f"adopt: 历史识别 + USB serial/口 {chain}")
+    if old_sn and old_sn != sn:
+        tgt["_serial_note"] = (f"{time.strftime('%Y-%m-%d %H:%M')} adopt 从 {old_sn[:16]} "
+                               f"换到 {sn[:16]}; 旧板记录在 board_history")
+    record_board(rig, name, sn, model, chain)
+    save_rigs(rigs_path, all_rigs)
+    print(f"{rig_name}: 识别为 {name} (serial={sn[:16]}, 下载口={chain}, "
+          f"{USB_PID_MODE.get(dev['pid'], dev['pid'])}), 已写入 rigs/boards", flush=True)
+    try:
+        act_bind_console(rig_name, rig, rigs_path, all_rigs, write=True)
+    except RigError as e:
+        print(f"{rig_name}: [warn] 控制台未确认: {e}(板名/序列号已写入)", flush=True)
+    return sn
+
+
+def print_board_history(rig_name, rig):
+    hist = sorted(rig.get("board_history") or [],
+                  key=lambda e: e.get("last_seen") or "", reverse=True)
+    if not hist:
+        print(f"{rig_name}: 还没有接板记录(跑 adopt 或 bind-dl 后自动记)")
+        return
+    print(f"{rig_name}: 接过的板子({len(hist)} 块, 最近优先):")
+    for e in hist:
+        print(f"  {(e.get('name') or '?'):<12} {(e.get('adb_serial') or '?'):<18} "
+              f"口={str(e.get('download_chain') or '?'):<8} "
+              f"{e.get('first_seen', '?')} ~ {e.get('last_seen', '?')}  ×{e.get('times', 1)}")
+
+
 def registry_sanity(rigs=None):
     """登记表自检: 找出物理上不可能/自相矛盾的登记, 返回问题列表(空=没问题)。
 
@@ -1543,6 +1696,10 @@ def main():
         act_catch_uboot(name, rig, select_usb="--menu" not in args)
     elif action == "bind-dl":
         act_bind_download(name, rig, rigs_path, rigs)
+    elif action == "adopt":
+        act_adopt(name, rig, rigs_path, rigs)
+    elif action == "history":
+        print_board_history(name, rig)
     elif action == "usb":
         arg = args[2] if len(args) > 2 else "status"
         ch = (rig.get("controller") or {}).get("usb_port_channel")
@@ -1565,7 +1722,8 @@ def main():
         act_verify(name, rig, rigs_path, rigs, only=only,
                    recover="--recover" in args)
     else:
-        raise RigError(2, f"未知动作 {action!r}(status/on/off/coldboot/bind/bind-dl/bind-console/relocate/verify)")
+        raise RigError(2, f"未知动作 {action!r}(status/on/off/coldboot/bind/bind-dl/adopt/history/"
+                          f"bind-console/relocate/verify/usb)")
 
 
 if __name__ == "__main__":

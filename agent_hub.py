@@ -47,7 +47,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-HUB_VERSION = "3.15"
+HUB_VERSION = "3.16"
 MAX_BODY_BYTES = 1024 * 1024          # 与 agent_http.py 同限, 转发体不做放大
 PROBE_WORKERS = 16                    # 扫描区间并行探测线程数
 INSTANCE_NAME = "serial_debug"        # /api/status 名字非此者不收编(避免误收别的 HTTP 服务)
@@ -505,9 +505,12 @@ class Hub:
             entry["usb_port"] = {"channel": ch_usb, "on": _st}
             # 自描述: 别的 AI 只看这一份 JSON 就知道这个 rig 能做什么、怎么调
             acts = ["on", "off", "coldboot", "enter-loader", "catch-uboot"]
+            if str(p.get("method", "")).startswith("h503"):
+                acts.append("adopt")       # 换板后重认: 读设备树板名/序列号/控制台
             if ch_usb:
                 acts += ["usb-on", "usb-off"]
             entry["actions"] = acts
+            entry["history"] = rig.get("board_history") or []
             entry["control"] = (f"POST /api/rigs/{name}/<action>; "
                                 f"命令行 python3 rigctl.py {name} <action>")
             if str(p.get("method", "")).startswith("h503"):
@@ -673,7 +676,7 @@ class Hub:
         if name not in rigs:
             raise AgentApiError(404, f"无组合 {name!r}(现有: {', '.join(rigs)})")
         if action not in ("on", "off", "coldboot", "enter-loader", "catch-uboot",
-                          "usb-on", "usb-off"):
+                          "usb-on", "usb-off", "adopt"):
             raise AgentApiError(400, f"未知动作 {action!r}")
 
         def _audit_rig(tag, detail=""):
@@ -1318,6 +1321,11 @@ async function pollRigs(){try{const d=await jget('/api/rigs');
    tb.onclick=async()=>{try{await jpost('/api/rigs/'+r.name+'/'+(up.on===1?'usb-off':'usb-on'),{});
     note(r.name+' USB 口供电切换已下发')}catch(e){note('失败: '+e.message)}};
    row.appendChild(tb)}
+  const hist=r.history||[];
+  if(hist.length){const hs=document.createElement('span');hs.className='chip';
+   hs.textContent='接过的板:'+hist.slice(0,3).map(h=>h.name||'?').join(', ')+(hist.length>3?'…':'');
+   hs.title=hist.map(h=>(h.name||'?')+' '+String(h.adb_serial||'').slice(0,12)+' '+h.last_seen+' ×'+(h.times||1)).join('\n');
+   row.appendChild(hs)}
   const acts=document.createElement('span');
   const actDefs=[['on','开机',null],['off','关机',r.name+': 真断电, 确认?'],
    ['coldboot','冷启动',r.name+': 冷启动=真断电→放电→上电, 确认?']];
@@ -1339,6 +1347,12 @@ async function pollRigs(){try{const d=await jget('/api/rigs');
      note(r.name+' '+lbl+' 已下发(结果见状态条末行)')}
     catch(e){note('失败: '+e.message)}};
    acts.appendChild(b)}
+  if(String(r.power.method||'').startsWith('h503')){const ab=document.createElement('button');
+   ab.className='rbtn';ab.textContent='适配新板';
+   ab.title='换板后点: 找控制器下新出现的板, 读设备树拿板名, 重绑序列号/下载口并认控制台(不主动断电, 必要时上电)';
+   ab.onclick=async()=>{if(!confirm(r.name+': 识别当前接在控制器上的新板并改登记(必要时上电, 不主动断电), 继续?'))return;
+    try{await jpost('/api/rigs/'+r.name+'/adopt',{});note(r.name+' 适配已下发(约10~60s, 结果见状态条末行)')}catch(e){note('失败: '+e.message)}};
+   acts.appendChild(ab)}
   row.appendChild(acts);
   if(r.last){const l=document.createElement('span');l.className='last';l.textContent='↳ '+r.last;
    row.appendChild(l)}

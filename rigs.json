@@ -113,6 +113,17 @@
       "console_bound_at": "2026-12-09 16:07",
       "console_bound_by": "标记法(adb→console)"
     },
-    "verified_note": "2026-11-25 清除了 11-13 的旧验证结论: 当时的 Loader 判定只看'总线上有无 350b'(不分板, 两板同在时不可靠), 且 rig-A 的 ✘ 实为'下载线未接无法验证'而非失败。现判定已改为按本板序列号; 下载线接上后重跑 `rigctl <rig> verify --recover`"
+    "verified_note": "2026-11-25 清除了 11-13 的旧验证结论: 当时的 Loader 判定只看'总线上有无 350b'(不分板, 两板同在时不可靠), 且 rig-A 的 ✘ 实为'下载线未接无法验证'而非失败。现判定已改为按本板序列号; 下载线接上后重跑 `rigctl <rig> verify --recover`",
+    "board_history": [
+      {
+        "name": "TQ3562",
+        "adb_serial": "b24e2917bed1e126",
+        "model": "EmbedSky TQ3562 Board",
+        "download_chain": "1.1.2",
+        "first_seen": "2026-12-09 15:58",
+        "last_seen": "2026-12-09 16:07",
+        "times": 1
+      }
+    ]
   }
 }

@@ -427,6 +427,82 @@ def t_bind_dl_usb(w):
     assert calls == [("USB0", 1), ("USB0", 1), ("USB0", 0)], f"USB 口时序不对: {calls}"
 
 
+@case("adopt: 换板后一条命令认新板(设备树板名/序列号/下载口)并记历史")
+def t_adopt(w):
+    t_initial(w)
+    rigs = R.load_rigs(R.RIGS_DEFAULT)
+    rigs["rig-B"]["target"].update({"name": "TQ3562", "adb_serial": "b24e2917bed1e126",
+                                    "download_chain": "1.1.2"})
+    old = w.add("OLD", "b24e2917bed1e126")       # 旧板还挂在同 HUB 的 1.1.1(已登记, 不该认领)
+    old.serial_port, old.dl_port, old.on = None, "1.1.1", True
+    new = w.add("NEW", "74c49df81ca51bb6")       # 新换的 3576 在 1.1.2
+    new.serial_port, new.dl_port, new.on = "1.3", "1.1.2", True
+    w.rails["rig-B"] = {new}
+    R.save_rigs(R.RIGS_DEFAULT, rigs)
+    R._h503_state = lambda rig, ch: 1
+    R._adb_model = lambda sn: "EmbedSky TQ3576 Board"
+    calls = []
+    R.act_bind_console = lambda *a, **k: calls.append(a[0])
+    allr = R.load_rigs(R.RIGS_DEFAULT)
+    R.act_adopt("rig-B", allr["rig-B"], R.RIGS_DEFAULT, allr)
+    t = R.load_rigs(R.RIGS_DEFAULT)["rig-B"]
+    assert t["target"]["name"] == "TQ3576", t["target"]
+    assert t["target"]["adb_serial"] == "74c49df81ca51bb6"
+    assert t["target"]["download_chain"] == "1.1.2"
+    h = t["board_history"]
+    assert len(h) == 1 and h[0]["name"] == "TQ3576" and h[0]["times"] == 1, h
+    assert calls, "adopt 没跑控制台标记法"
+
+
+@case("adopt: 换回历史里的旧板(adb 读不到板型) → 按历史名字认领并累加次数")
+def t_adopt_history(w):
+    t_initial(w)
+    rigs = R.load_rigs(R.RIGS_DEFAULT)
+    rigs["rig-B"]["target"].update({"name": "TQ3576", "adb_serial": "74c49df81ca51bb6",
+                                    "download_chain": "1.1.2"})
+    rigs["rig-B"]["board_history"] = [{
+        "name": "TQ3562", "adb_serial": "b24e2917bed1e126", "model": "",
+        "download_chain": "1.1.2", "first_seen": "2026-12-09 15:58",
+        "last_seen": "2026-12-09 16:07", "times": 1}]
+    back = w.add("BACK", "b24e2917bed1e126")
+    back.serial_port, back.dl_port, back.on = "1.3", "1.1.2", True
+    w.rails["rig-B"] = {back}
+    R.save_rigs(R.RIGS_DEFAULT, rigs)
+    R._h503_state = lambda rig, ch: 1
+    R._adb_model = lambda sn: ""
+    R._adb_devices_l = lambda: ""
+    R.act_bind_console = lambda *a, **k: None
+    allr = R.load_rigs(R.RIGS_DEFAULT)
+    R.act_adopt("rig-B", allr["rig-B"], R.RIGS_DEFAULT, allr)
+    t = R.load_rigs(R.RIGS_DEFAULT)["rig-B"]
+    assert t["target"]["name"] == "TQ3562", t["target"]
+    assert t["target"]["adb_serial"] == "b24e2917bed1e126"
+    assert t["board_history"][0]["times"] == 2, t["board_history"]
+
+
+@case("adopt: 同 HUB 下两块未登记板 → 拒绝自动绑定")
+def t_adopt_multi(w):
+    t_initial(w)
+    rigs = R.load_rigs(R.RIGS_DEFAULT)
+    rigs["rig-B"]["target"].update({"name": "TQ3562", "adb_serial": "b24e2917bed1e126",
+                                    "download_chain": "1.1.2"})
+    for i, sn in enumerate(("74c49df81ca51bb6", "1111222233334444"), 1):
+        b = w.add(f"N{i}", sn)
+        b.serial_port, b.dl_port, b.on = None, f"1.1.{i}", True
+        w.rails["rig-B"] = w.rails.get("rig-B", set()) | {b}
+    R.save_rigs(R.RIGS_DEFAULT, rigs)
+    R._h503_state = lambda rig, ch: 1
+    R._adb_model = lambda sn: "EmbedSky TQ3576 Board"
+    R.act_bind_console = lambda *a, **k: None
+    try:
+        allr = R.load_rigs(R.RIGS_DEFAULT)
+        R.act_adopt("rig-B", allr["rig-B"], R.RIGS_DEFAULT, allr)
+        raise AssertionError("两块未登记板却没拒绝")
+    except SystemExit as e:
+        assert "无法确定归属" in str(e), e
+    assert "board_history" not in R.load_rigs(R.RIGS_DEFAULT)["rig-B"]
+
+
 @case("adbq: 线挪了且 boards.json 过期(只有 rigs.json 更新) → 仍按序列号找对自己的板")
 def t_adbq(w):
     _bind_all(w)
@@ -890,6 +966,9 @@ def test_flash_usb_off(w):
     assert st["rig-B"]["usb_port"] == {"channel": "USB0", "on": 0}, st["rig-B"]["usb_port"]
     # 自描述字段: 有 USB 通道才出现 usb-on/off; 控制调用方式带 rig 名
     assert "usb-on" in st["rig-B"]["actions"] and "usb-off" in st["rig-B"]["actions"]
+    assert "adopt" in st["rig-B"]["actions"], st["rig-B"]["actions"]
+    assert "adopt" not in st["rig-A"]["actions"], st["rig-A"]["actions"]
+    assert st["rig-B"]["history"] == [], st["rig-B"]["history"]
     assert "usb-on" not in st["rig-A"]["actions"], st["rig-A"]["actions"]
     assert st["rig-B"]["control"].startswith("POST /api/rigs/rig-B/"), st["rig-B"]["control"]
     assert st["rig-B"]["flash"]["state"] == "usb-off", st["rig-B"]["flash"]

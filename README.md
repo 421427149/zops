@@ -277,6 +277,8 @@ python3 rigctl.py rig-A enter-loader      # 系统活着: 板型核对 → loade
 python3 rigctl.py rig-A catch-uboot       # 内核已死: 冷启动抢 U-Boot 菜单 → 选[3]进 Loader
 python3 rigctl.py rig-A bind              # 受控槽位重探测(关电盯谁灭→开电盯谁醒), 写回 rigs.json
 python3 rigctl.py rig-A bind-dl           # 绑定USB下载口(断电差分+二次复核), 会重启板子
+python3 rigctl.py rig-B adopt             # 换板后一条命令重认: 板名/序列号/下载口/控制台(不主动断电)
+python3 rigctl.py rig-B history           # 接过的板子记录(board_history)
 python3 rigctl.py online [--json|--context]    # 在线检测(只读): 现在哪些板在线、各是哪个台架的板
 python3 rigctl.py rig-A bind-console [--write]  # 不断电: 经 adb 让板子往 console 打标记, 核对/回写控制台口
 python3 rigctl.py rig-A usb on|off|status      # 控制器 USB 口供电开关(独立于主板电源; 平时关, 烧录前开)
@@ -331,6 +333,34 @@ python3 rigctl.py rig-B usb on|off   # 只切 USB 口通道，不碰主板电源
 * `adbq` 按名寻址走 `download_chain`（旧逻辑拿控制台口对 adb 口，只在两口同位时
   碰巧成立，已实测破产）；
 * 换线/挪线后拓扑会变，绑定是**快照不是永久事实**——挪过线重跑一次 `bind-dl` 即可。
+
+### 换板自动适配（adopt）与接板记录（board_history，2026-12-11）
+
+换板后不用手改登记、也不用每次找人：板子插好、5V2 有电（没电会先上电）后跑一条命令：
+
+```bash
+python3 rigctl.py rig-B adopt
+```
+
+它做四件事：
+
+1. 在控制器同一 HUB 分支上找**唯一一块未登记**的 2207 设备（没有 / 多于一块 → 报错且不改登记）；
+2. 等 adb 就绪，读板子的 `/proc/device-tree/model` 得板名（如 `TQ3576`）；
+3. 写 `target.name / adb_serial / download_chain`；
+4. 标记法认控制台（不断电），并把这块板记进 `board_history`。
+
+边界：adb 读不到板型（未进系统/未授权）但历史里有这个序列号 → 按历史名字认领；
+两者都没有 → 不改登记，提示先让系统起来或用 `bind-dl` 至少绑序列号。网页上 rig 行末有同款
+「适配新板」按钮（仅 H503 控制器）。
+
+接板记录：
+
+```bash
+python3 rigctl.py rig-B history
+```
+
+每个 rig 在 `rigs.json` 的 `board_history` 里保留最近 20 块接过的板（name/serial/model/口/
+first_seen/last_seen/次数）；`GET /api/rigs` 的 `history` 字段和面板「接过的板: …」chip 同步显示。
 
 ### 在线检测与三种触发（`rigctl online`）
 
@@ -429,7 +459,7 @@ POST /api/tabs/0/close  {}                POST /api/tabs/0/send   {"text":"AT"} 
 ```
 GET  /api/rigs                            ← 各组合控制器/受控/USB 状态 + 最近动作输出
                                             每 rig 带 actions(可执行动作清单)与 control(调用示例)
-POST /api/rigs/<组合名>/<on|off|coldboot|enter-loader|catch-uboot|usb-on|usb-off>
+POST /api/rigs/<组合名>/<on|off|coldboot|enter-loader|catch-uboot|usb-on|usb-off|adopt>
 GET  /api/audit?n=30                      ← AI 活动审计(最近 n 条)
 ```
 
